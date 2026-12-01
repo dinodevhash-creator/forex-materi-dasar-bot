@@ -1,6 +1,7 @@
 """MetaApi REST client (pure stdlib) + Paper/Dry-Run simulator for Android Termux auto-execution."""
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -9,25 +10,90 @@ from typing import Any, Dict, List, Optional, Tuple
 from python_engine.strategy.models import Bar, SymbolSpec
 
 
+PROVISIONING_BASE = "https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai/users/current/accounts"
+
+
+def find_gold_symbols(symbols: List[str]) -> List[str]:
+    """Filter and rank broker gold/XAUUSD symbols (handles suffixes like XAUUSDs, XAUUSDm, XAUUSDc, GOLD)."""
+    matches = []
+    for sym in symbols:
+        up = sym.upper()
+        if "XAU" in up or up.startswith("GOLD"):
+            matches.append(sym)
+
+    def rank(s: str) -> Tuple[int, int, str]:
+        up = s.upper()
+        if up == "XAUUSD":
+            return (0, len(s), s)
+        if up.startswith("XAUUSD"):
+            return (1, len(s), s)
+        if up == "GOLD":
+            return (2, len(s), s)
+        return (3, len(s), s)
+
+    matches.sort(key=rank)
+    return matches
+
+
+def detect_account_region(token: str, account_id: str) -> Tuple[Optional[str], str]:
+    """Query MetaApi provisioning API to auto-detect the account's exact region (e.g. new-york, london, singapore)."""
+    url = f"{PROVISIONING_BASE}/{urllib.parse.quote(account_id.strip(), safe='')}"
+    req = urllib.request.Request(
+        url,
+        headers={"auth-token": token.strip(), "Content-Type": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        region = data.get("region")
+        state = data.get("state", "UNKNOWN")
+        conn = data.get("connectionStatus", "UNKNOWN")
+        if region:
+            return str(region), f"OK (state={state}, status={conn})"
+        return None, "Field region tidak ditemukan di respons MetaApi."
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return None, f"HTTP {e.code}: METAAPI_TOKEN tidak valid atau belum memiliki izin akses."
+        if e.code == 404:
+            return None, "HTTP 404: METAAPI_ACCOUNT_ID tidak ditemukan di akun MetaApi Anda."
+        return None, f"HTTP {e.code}: {e.reason}"
+    except Exception as exc:
+        return None, f"Gagal menghubungi MetaApi Provisioning API: {exc}"
+
+
 class MetaApiClient:
     """Connects Termux Android directly to any MT5 Demo/Cent/Live account via MetaApi Cloud REST API."""
 
     def __init__(self, token: str, account_id: str, region: str = "new-york"):
         self.token = token.strip()
         self.account_id = account_id.strip()
-        self.client_base = f"https://mt-client-api-v1.{region}.agiliumtrade.ai/users/current/accounts/{self.account_id}"
-        self.market_base = f"https://mt-market-data-client-api-v1.{region}.agiliumtrade.ai/users/current/accounts/{self.account_id}"
+        self.region = region.strip() or "new-york"
+        self.client_base = f"https://mt-client-api-v1.{self.region}.agiliumtrade.ai/users/current/accounts/{self.account_id}"
+        self.market_base = f"https://mt-market-data-client-api-v1.{self.region}.agiliumtrade.ai/users/current/accounts/{self.account_id}"
 
     def _request(self, url: str, method: str = "GET", body: Optional[Dict[str, Any]] = None) -> Any:
         headers = {"auth-token": self.token, "Content-Type": "application/json"}
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8")[:240]
+            except Exception:
+                pass
+            raise RuntimeError(f"MetaApi HTTP {e.code} ({e.reason}): {err_body}") from e
 
     def get_account_info(self) -> Dict[str, Any]:
         return self._request(f"{self.client_base}/account-information")
+
+    def list_symbols(self) -> List[str]:
+        rows = self._request(f"{self.client_base}/symbols")
+        return [str(x) for x in rows] if isinstance(rows, list) else []
 
     def get_symbol_price(self, symbol: str) -> Tuple[float, float]:
         q = urllib.parse.quote(symbol, safe="")
@@ -101,6 +167,31 @@ class MetaApiClient:
     def cancel_order(self, order_id: str) -> Dict[str, Any]:
         payload = {"actionType": "ORDER_CANCEL", "orderId": str(order_id)}
         return self._request(f"{self.client_base}/trade", method="POST", body=payload)
+
+    def test_connection(self, symbol: str) -> Dict[str, Any]:
+        """Run end-to-end diagnostic check against MetaApi account & target symbol."""
+        try:
+            acc = self.get_account_info()
+            spec = self.get_symbol_spec(symbol)
+            bid, ask = self.get_symbol_price(symbol)
+            h1 = self.get_candles(symbol, "1h", 50)
+            m15 = self.get_candles(symbol, "15m", 50)
+            return {
+                "ok": True,
+                "broker": acc.get("broker", "-"),
+                "server": acc.get("server", "-"),
+                "balance": acc.get("balance", 0.0),
+                "equity": acc.get("equity", 0.0),
+                "currency": acc.get("currency", "USD"),
+                "symbol": symbol,
+                "bid": bid,
+                "ask": ask,
+                "spread_points": spec.spread_points,
+                "h1_bars": len(h1),
+                "m15_bars": len(m15),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 class PaperMetaApiClient:

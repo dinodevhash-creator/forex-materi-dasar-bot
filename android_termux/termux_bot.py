@@ -268,10 +268,49 @@ def run_replay_trial(cfg: BotConfig, notifier: AndroidTelegramNotifier) -> Dict[
     }
 
 
+def run_connection_check(broker: Any, notifier: AndroidTelegramNotifier, symbol: str, cfg: BotConfig) -> Dict[str, Any]:
+    """Run live connection + 1-cycle strategy diagnostic without placing any orders."""
+    diag = broker.test_connection(symbol) if hasattr(broker, "test_connection") else {"ok": True}
+    if not diag.get("ok", True):
+        return diag
+
+    h1_bars = broker.get_candles(symbol, "1h", 120)
+    m15_bars = broker.get_candles(symbol, "15m", 120)
+    st = analyze_market_structure(h1_bars, cfg)
+    snr = detect_snr_zones_h1(h1_bars, cfg)
+    snd = detect_candle_kecepit_zones(m15_bars, "M15", st.bias, cfg) if st.bias != TrendBias.SIDEWAYS else []
+    acc = broker.get_account_info()
+    bid, ask = broker.get_symbol_price(symbol)
+    spec = broker.get_symbol_spec(symbol)
+
+    summary = {
+        "ok": True,
+        "symbol": symbol,
+        "balance": acc.get("balance"),
+        "equity": acc.get("equity"),
+        "bid": bid,
+        "ask": ask,
+        "spread_points": spec.spread_points,
+        "bias": st.bias.name,
+        "bias_reason": st.reason,
+        "snr_count": len(snr),
+        "snd_fresh_count": len(snd),
+    }
+    notifier.send(
+        "Hasil Diagnosa (--check)",
+        f"Pair: {symbol} | Bid: {bid} | Ask: {ask} | Spread: {spec.spread_points} pts\n"
+        f"Balance: {acc.get('balance')} | Equity: {acc.get('equity')}\n"
+        f"Bias H1: {st.bias.name} ({st.reason})\n"
+        f"SNR H1: {len(snr)} zona | SND Fresh M15: {len(snd)} zona",
+    )
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description="MasWa Materi Dasar Android Termux Bot")
     parser.add_argument("--env", default=str(pathlib.Path(__file__).parent / "config.env"), help="Path ke config.env")
     parser.add_argument("--mode", choices=["REPLAY_TEST", "DRY_RUN", "METAAPI_AUTO"], default=None)
+    parser.add_argument("--check", action="store_true", help="Tes koneksi MetaApi, Telegram, & status Bias H1 tanpa order")
     parser.add_argument("--once", action="store_true", help="Jalankan 1 siklus saja lalu berhenti")
     args = parser.parse_args()
 
@@ -293,8 +332,23 @@ def main():
         bot_token=env.get("TELEGRAM_BOT_TOKEN", ""),
         chat_id=env.get("TELEGRAM_CHAT_ID", ""),
         enable_android_notif=env.get("ENABLE_ANDROID_NOTIF", "true").lower() == "true",
-        dry_log_only=(mode == "REPLAY_TEST"),
+        dry_log_only=(mode == "REPLAY_TEST" and not args.check),
     )
+
+    if args.check:
+        token = env.get("METAAPI_TOKEN", "")
+        acc_id = env.get("METAAPI_ACCOUNT_ID", "")
+        if not token or not acc_id:
+            print("[ERROR] config.env belum berisi METAAPI_TOKEN / METAAPI_ACCOUNT_ID. Jalankan: python3 android_termux/setup_wizard.py")
+            sys.exit(1)
+        symbol = env.get("SYMBOL", "XAUUSD")
+        broker = MetaApiClient(token, acc_id, env.get("METAAPI_REGION", "new-york"))
+        res = run_connection_check(broker, notifier, symbol, cfg)
+        if not res.get("ok"):
+            print(f"[ERROR] Diagnosa gagal: {res.get('error')}")
+            sys.exit(1)
+        print("[OK] Diagnosa selesai! Siap dijalankan dengan: python3 android_termux/termux_bot.py --mode DRY_RUN")
+        return
 
     if mode == "REPLAY_TEST":
         print("=== MENJALANKAN UJI COBA END-TO-END (REPLAY_TEST MODE) ===")
@@ -308,7 +362,7 @@ def main():
     token = env.get("METAAPI_TOKEN", "")
     acc_id = env.get("METAAPI_ACCOUNT_ID", "")
     if not token or not acc_id:
-        print("[ERROR] METAAPI_TOKEN dan METAAPI_ACCOUNT_ID wajib diisi di config.env untuk mode DRY_RUN / METAAPI_AUTO.")
+        print("[ERROR] METAAPI_TOKEN dan METAAPI_ACCOUNT_ID wajib diisi. Jalankan: python3 android_termux/setup_wizard.py")
         sys.exit(1)
 
     symbol = env.get("SYMBOL", "XAUUSD")
@@ -316,7 +370,7 @@ def main():
     broker = MetaApiClient(token, acc_id, env.get("METAAPI_REGION", "new-york"))
     runner = TermuxMasWaRunner(broker, notifier, symbol, cfg, execute_orders=(mode == "METAAPI_AUTO"))
 
-    notifier.send("Termux Bot Aktif", f"Mode: {mode} | Pair: {symbol} | Risk: {cfg.risk_percent}% | Fibo: {cfg.use_fibo_filter}")
+    notifier.send("Termux Bot Aktif", f"Mode: {mode} | Pair: {symbol} | Risk: {cfg.riskPercent if hasattr(cfg, 'riskPercent') else cfg.risk_percent}% | Fibo: {cfg.use_fibo_filter}")
     while True:
         try:
             status = runner.run_cycle()

@@ -1,10 +1,13 @@
 """Tests for Android Termux bot runner, PaperMetaApiClient, Telegram alerts, and remote commands."""
 
+import pathlib
+import tempfile
 import unittest
 
-from android_termux.metaapi_client import PaperMetaApiClient
+from android_termux.metaapi_client import PaperMetaApiClient, find_gold_symbols
 from android_termux.notifier import AndroidTelegramNotifier
-from android_termux.termux_bot import TermuxMasWaRunner, run_replay_trial
+from android_termux.setup_wizard import save_config_env
+from android_termux.termux_bot import TermuxMasWaRunner, load_env_file, run_connection_check, run_replay_trial
 from python_engine.run_verification import build_multi_regime_xauusd_scenario
 from python_engine.strategy.models import BotConfig, SymbolSpec, ZoneOption
 
@@ -70,6 +73,47 @@ class TestAndroidTermuxBot(unittest.TestCase):
         notifier._queue.append("/resume")
         runner.handle_remote_commands()
         self.assertFalse(runner.paused)
+
+    def test_find_gold_symbols_ranking(self):
+        broker_syms = ["EURUSD", "GBPUSD", "GOLDm", "XAUUSDs", "XAUUSDc", "XAUUSD", "BTCUSD"]
+        found = find_gold_symbols(broker_syms)
+        self.assertEqual(found[0], "XAUUSD")
+        self.assertIn("XAUUSDs", found)
+        self.assertIn("XAUUSDc", found)
+        self.assertIn("GOLDm", found)
+        self.assertNotIn("EURUSD", found)
+
+    def test_setup_wizard_config_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "config.env"
+            save_config_env(p, {
+                "RUN_MODE": "DRY_RUN",
+                "METAAPI_TOKEN": "tok_123",
+                "METAAPI_ACCOUNT_ID": "acc_456",
+                "METAAPI_REGION": "london",
+                "SYMBOL": "XAUUSDs",
+                "RISK_PERCENT": "1.0",
+                "ZONE_OPTION": "1",
+                "USE_FIBO_FILTER": "true",
+                "TELEGRAM_BOT_TOKEN": "111:AAA",
+                "TELEGRAM_CHAT_ID": "99999",
+            })
+            loaded = load_env_file(p)
+            self.assertEqual(loaded["METAAPI_REGION"], "london")
+            self.assertEqual(loaded["SYMBOL"], "XAUUSDs")
+            self.assertEqual(loaded["RUN_MODE"], "DRY_RUN")
+            self.assertEqual(loaded["TELEGRAM_CHAT_ID"], "99999")
+
+    def test_connection_check_diagnostics(self):
+        spec = SymbolSpec()
+        paper = PaperMetaApiClient(spec, initial_balance=1000.0)
+        h1_bars, m15_bars = build_multi_regime_xauusd_scenario()
+        paper.feed_bar(h1_bars[:24], m15_bars[:96])
+        notifier = AndroidTelegramNotifier(dry_log_only=True)
+        res = run_connection_check(paper, notifier, "XAUUSD", BotConfig())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["bias"], "UPTREND")
+        self.assertTrue(any("Hasil Diagnosa (--check)" in m for m in notifier.sent_history))
 
 
 if __name__ == "__main__":
