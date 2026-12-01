@@ -1,0 +1,16 @@
+# Secrets & local config (NEVER commit tokens or API keys!)
+android_termux/config.env
+.env
+*.env
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Compiled MT5 binaries & local logs
+*.ex5
+*.log
+.DS_Store
