@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Set
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from android_termux.free_market_feed import FreeMarketFeedClient
 from android_termux.metaapi_client import MetaApiClient, PaperMetaApiClient
 from android_termux.notifier import AndroidTelegramNotifier
 from python_engine.run_verification import build_multi_regime_xauusd_scenario
@@ -47,12 +48,14 @@ class TermuxMasWaRunner:
         symbol: str,
         cfg: BotConfig,
         execute_orders: bool = False,
+        signal_label: str = "",
     ):
         self.broker = broker
         self.notifier = notifier
         self.symbol = symbol
         self.cfg = cfg
         self.execute_orders = execute_orders
+        self.signal_label = signal_label
         self.paused = False
         self.used_zones: Set[str] = set()
         self.tracked_orders: Dict[str, Dict[str, Any]] = {}
@@ -65,22 +68,43 @@ class TermuxMasWaRunner:
         }
 
     def handle_remote_commands(self) -> None:
-        for cmd in self.notifier.poll_commands():
+        for raw_cmd in self.notifier.poll_commands():
+            parts = raw_cmd.strip().split()
+            if not parts:
+                continue
+            cmd = parts[0].lower()
             if cmd == "/pause":
                 self.paused = True
                 self.notifier.send("Bot Dijeda (/pause)", "Pemindaian entry baru dihentikan sementara. Kirim /resume untuk lanjut.")
             elif cmd == "/resume":
                 self.paused = False
                 self.notifier.send("Bot Dilanjutkan (/resume)", "Pemindaian strategi Mas Wa aktif kembali.")
+            elif cmd == "/saldo" and len(parts) >= 2 and hasattr(self.broker, "set_manual_equity"):
+                try:
+                    new_eq = float(parts[1].replace(",", "."))
+                    if new_eq > 0:
+                        self.broker.set_manual_equity(new_eq)
+                        spec = self.broker.get_symbol_spec(self.symbol)
+                        sim = allocate_position_lots(new_eq, self.cfg.min_sl_points * spec.point, spec, self.cfg, self.cfg.zone_option == ZoneOption.OPT1_SPLIT_2)
+                        cur = self.broker.get_account_info().get("currency", "USC")
+                        self.notifier.send(
+                            "Saldo Diperbarui (/saldo)",
+                            f"Saldo acuan baru: {new_eq:.2f} {cur}\n"
+                            f"Estimasi lot SL {self.cfg.min_sl_points}pts: {sim.total_lot:.2f} lot ({sim.message}, risk ~{sim.estimated_risk_money:.2f} {cur})",
+                        )
+                except ValueError:
+                    self.notifier.send("Format /saldo Salah", "Contoh benar: /saldo 660 (untuk 660 USC = $6.6)")
             elif cmd == "/status":
                 acc = self.broker.get_account_info()
                 pos = self.broker.get_positions()
                 ords = self.broker.get_orders()
+                cur = acc.get("currency", "USD")
+                mode_txt = "AUTO-TRADE" if self.execute_orders else (self.signal_label or "DRY-RUN")
                 self.notifier.send(
                     "Status Bot",
-                    f"Symbol: {self.symbol} | Mode: {'AUTO-TRADE' if self.execute_orders else 'DRY-RUN'}\n"
+                    f"Symbol: {self.symbol} | Mode: {mode_txt}\n"
                     f"Paused: {self.paused}\n"
-                    f"Balance: {acc.get('balance')} | Equity: {acc.get('equity')}\n"
+                    f"Balance: {acc.get('balance')} {cur} | Equity: {acc.get('equity')} {cur}\n"
                     f"Posisi Aktif: {len(pos)} | Pending Order: {len(ords)}",
                 )
             elif cmd == "/cancelall" and self.execute_orders:
@@ -320,16 +344,25 @@ def run_connection_check(broker: Any, notifier: AndroidTelegramNotifier, symbol:
     return summary
 
 
+def _build_free_client(env: Dict[str, str]) -> FreeMarketFeedClient:
+    return FreeMarketFeedClient(
+        provider=env.get("DATA_PROVIDER", "YAHOO"),
+        twelvedata_api_key=env.get("TWELVEDATA_API_KEY", ""),
+        manual_equity=float(env.get("MANUAL_EQUITY_USC", "660.0")),
+        currency=env.get("ACCOUNT_CURRENCY", "USC"),
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="MasWa Materi Dasar Android Termux Bot")
     parser.add_argument("--env", default=str(pathlib.Path(__file__).parent / "config.env"), help="Path ke config.env")
-    parser.add_argument("--mode", choices=["REPLAY_TEST", "DRY_RUN", "METAAPI_AUTO"], default=None)
-    parser.add_argument("--check", action="store_true", help="Tes koneksi MetaApi, Telegram, & status Bias H1 tanpa order")
+    parser.add_argument("--mode", choices=["FREE_SIGNAL", "REPLAY_TEST", "DRY_RUN", "METAAPI_AUTO"], default=None)
+    parser.add_argument("--check", action="store_true", help="Tes koneksi feed/MetaApi, Telegram, & status Bias H1 tanpa order")
     parser.add_argument("--once", action="store_true", help="Jalankan 1 siklus saja lalu berhenti")
     args = parser.parse_args()
 
     env = load_env_file(pathlib.Path(args.env))
-    mode = (args.mode or env.get("RUN_MODE") or "REPLAY_TEST").upper()
+    mode = (args.mode or env.get("RUN_MODE") or "FREE_SIGNAL").upper()
 
     cfg = BotConfig(
         risk_percent=float(env.get("RISK_PERCENT", "1.0")),
@@ -350,19 +383,18 @@ def main():
         dry_log_only=(mode == "REPLAY_TEST" and not args.check),
     )
 
+    symbol = env.get("SYMBOL", "XAUUSD")
+
     if args.check:
-        token = env.get("METAAPI_TOKEN", "")
-        acc_id = env.get("METAAPI_ACCOUNT_ID", "")
-        if not token or not acc_id:
-            print("[ERROR] config.env belum berisi METAAPI_TOKEN / METAAPI_ACCOUNT_ID. Jalankan: python3 android_termux/setup_wizard.py")
-            sys.exit(1)
-        symbol = env.get("SYMBOL", "XAUUSD")
-        broker = MetaApiClient(token, acc_id, env.get("METAAPI_REGION", "new-york"))
+        if mode == "FREE_SIGNAL" or not env.get("METAAPI_TOKEN"):
+            broker = _build_free_client(env)
+        else:
+            broker = MetaApiClient(env["METAAPI_TOKEN"], env["METAAPI_ACCOUNT_ID"], env.get("METAAPI_REGION", "new-york"))
         res = run_connection_check(broker, notifier, symbol, cfg)
         if not res.get("ok"):
             print(f"[ERROR] Diagnosa gagal: {res.get('error')}")
             sys.exit(1)
-        print("[OK] Diagnosa selesai! Siap dijalankan dengan: python3 android_termux/termux_bot.py --mode DRY_RUN")
+        print(f"[OK] Diagnosa selesai! Jalankan bot: python3 android_termux/termux_bot.py --mode {mode}")
         return
 
     if mode == "REPLAY_TEST":
@@ -374,18 +406,29 @@ def main():
         print(f"Statistik Runner    : {res['stats']}")
         return
 
-    token = env.get("METAAPI_TOKEN", "")
-    acc_id = env.get("METAAPI_ACCOUNT_ID", "")
-    if not token or not acc_id:
-        print("[ERROR] METAAPI_TOKEN dan METAAPI_ACCOUNT_ID wajib diisi. Jalankan: python3 android_termux/setup_wizard.py")
-        sys.exit(1)
+    if mode == "FREE_SIGNAL":
+        broker = _build_free_client(env)
+        poll_sec = int(env.get("POLL_SECONDS", "300"))
+        runner = TermuxMasWaRunner(
+            broker, notifier, symbol, cfg, execute_orders=False, signal_label=f"FREE-SIGNAL ({broker.provider})"
+        )
+        notifier.send(
+            "Bot Sinyal Gratis Aktif",
+            f"Feed: {broker.provider} | Pair: {symbol} | Saldo Acuan: {broker.equity:.2f} {broker.currency}\n"
+            f"Risk: {cfg.risk_percent}% | Plafon Lot: {cfg.max_lot_hard_cap} | Fibo: {cfg.use_fibo_filter}\n"
+            f"Perintah Telegram: /status, /saldo 660, /pause, /resume",
+        )
+    else:
+        token = env.get("METAAPI_TOKEN", "")
+        acc_id = env.get("METAAPI_ACCOUNT_ID", "")
+        if not token or not acc_id:
+            print("[ERROR] METAAPI_TOKEN & METAAPI_ACCOUNT_ID belum diisi. Gunakan --mode FREE_SIGNAL (gratis) atau jalankan setup_wizard.py")
+            sys.exit(1)
+        poll_sec = int(env.get("POLL_SECONDS", "60"))
+        broker = MetaApiClient(token, acc_id, env.get("METAAPI_REGION", "new-york"))
+        runner = TermuxMasWaRunner(broker, notifier, symbol, cfg, execute_orders=(mode == "METAAPI_AUTO"))
+        notifier.send("Termux Bot Aktif", f"Mode: {mode} | Pair: {symbol} | Risk: {cfg.risk_percent}% | Fibo: {cfg.use_fibo_filter}")
 
-    symbol = env.get("SYMBOL", "XAUUSD")
-    poll_sec = int(env.get("POLL_SECONDS", "60"))
-    broker = MetaApiClient(token, acc_id, env.get("METAAPI_REGION", "new-york"))
-    runner = TermuxMasWaRunner(broker, notifier, symbol, cfg, execute_orders=(mode == "METAAPI_AUTO"))
-
-    notifier.send("Termux Bot Aktif", f"Mode: {mode} | Pair: {symbol} | Risk: {cfg.riskPercent if hasattr(cfg, 'riskPercent') else cfg.risk_percent}% | Fibo: {cfg.use_fibo_filter}")
     while True:
         try:
             status = runner.run_cycle()

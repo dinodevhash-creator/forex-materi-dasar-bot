@@ -115,6 +115,32 @@ class TestAndroidTermuxBot(unittest.TestCase):
         self.assertEqual(res["bias"], "UPTREND")
         self.assertTrue(any("Hasil Diagnosa (--check)" in m for m in notifier.sent_history))
 
+    def test_free_feed_parsers_and_saldo_command(self):
+        from android_termux.free_market_feed import FreeMarketFeedClient, parse_twelvedata_values, parse_yahoo_chart_json
+
+        td = parse_twelvedata_values([
+            {"datetime": "2026-11-30 10:00:00", "open": "4640.0", "high": "4645.0", "low": "4638.0", "close": "4644.0"},
+            {"datetime": "2026-11-30 09:00:00", "open": "4635.0", "high": "4641.0", "low": "4634.0", "close": "4640.0"},
+        ])
+        self.assertEqual(len(td), 2)
+        self.assertLess(td[0].time, td[1].time)
+
+        yf = parse_yahoo_chart_json({
+            "chart": {"result": [{
+                "timestamp": [1700000000, 1700003600],
+                "indicators": {"quote": [{"open": [4630.0, 4635.0], "high": [4636.0, 4642.0], "low": [4629.0, 4634.0], "close": [4635.0, 4641.0]}]},
+            }]}
+        })
+        self.assertEqual(len(yf), 2)
+        self.assertEqual(yf[1].close, 4641.0)
+
+        feed = FreeMarketFeedClient(provider="YAHOO", manual_equity=660.0, currency="USC")
+        notifier = FakeCommandNotifier(["/saldo 1200"])
+        runner = TermuxMasWaRunner(feed, notifier, "XAUUSD", BotConfig(max_lot_hard_cap=0.02), execute_orders=False, signal_label="FREE-SIGNAL")
+        runner.handle_remote_commands()
+        self.assertEqual(feed.equity, 1200.0)
+        self.assertTrue(any("Saldo Diperbarui (/saldo)" in m for m in notifier.sent_history))
+
 
 if __name__ == "__main__":
     unittest.main()

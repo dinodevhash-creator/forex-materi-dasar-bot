@@ -71,9 +71,9 @@ class AndroidTelegramNotifier:
                 msg = upd.get("message", {})
                 if str(msg.get("chat", {}).get("id", "")) != self.chat_id:
                     continue
-                txt = (msg.get("text") or "").strip().lower()
+                txt = (msg.get("text") or "").strip()
                 if txt.startswith("/"):
-                    cmds.append(txt.split()[0])
+                    cmds.append(txt)
         except Exception:
             pass
         return cmds
