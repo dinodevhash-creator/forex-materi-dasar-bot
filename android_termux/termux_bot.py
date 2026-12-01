@@ -79,14 +79,21 @@ class TermuxMasWaRunner:
             elif cmd == "/resume":
                 self.paused = False
                 self.notifier.send("Bot Dilanjutkan (/resume)", "Pemindaian strategi Mas Wa aktif kembali.")
-            elif cmd == "/saldo" and len(parts) >= 2 and hasattr(self.broker, "set_manual_equity"):
+            elif cmd == "/saldo" and hasattr(self.broker, "set_manual_equity"):
+                cur = self.broker.get_account_info().get("currency", "USC")
+                if len(parts) < 2:
+                    self.notifier.send(
+                        "Info Saldo (/saldo)",
+                        f"Saldo acuan saat ini: {self.broker.equity:.2f} {cur}\n"
+                        f"Untuk mengubah, kirim: /saldo 700 (contoh untuk 700 USC = $7.0)",
+                    )
+                    continue
                 try:
                     new_eq = float(parts[1].replace(",", "."))
                     if new_eq > 0:
                         self.broker.set_manual_equity(new_eq)
                         spec = self.broker.get_symbol_spec(self.symbol)
                         sim = allocate_position_lots(new_eq, self.cfg.min_sl_points * spec.point, spec, self.cfg, self.cfg.zone_option == ZoneOption.OPT1_SPLIT_2)
-                        cur = self.broker.get_account_info().get("currency", "USC")
                         self.notifier.send(
                             "Saldo Diperbarui (/saldo)",
                             f"Saldo acuan baru: {new_eq:.2f} {cur}\n"
@@ -94,6 +101,20 @@ class TermuxMasWaRunner:
                         )
                 except ValueError:
                     self.notifier.send("Format /saldo Salah", "Contoh benar: /saldo 660 (untuk 660 USC = $6.6)")
+            elif cmd == "/scan":
+                try:
+                    run_connection_check(self.broker, self.notifier, self.symbol, self.cfg)
+                except Exception as exc:
+                    self.notifier.send("Gagal /scan", str(exc))
+            elif cmd == "/help":
+                self.notifier.send(
+                    "Daftar Perintah Telegram",
+                    "/status - Cek status & saldo bot\n"
+                    "/scan - Cek chart H1/M15 & Bias sekarang\n"
+                    "/saldo 700 - Update saldo acuan (USC)\n"
+                    "/pause - Jeda scan sinyal\n"
+                    "/resume - Lanjutkan scan sinyal",
+                )
             elif cmd == "/status":
                 acc = self.broker.get_account_info()
                 pos = self.broker.get_positions()
@@ -416,7 +437,7 @@ def main():
             "Bot Sinyal Gratis Aktif",
             f"Feed: {broker.provider} | Pair: {symbol} | Saldo Acuan: {broker.equity:.2f} {broker.currency}\n"
             f"Risk: {cfg.risk_percent}% | Plafon Lot: {cfg.max_lot_hard_cap} | Fibo: {cfg.use_fibo_filter}\n"
-            f"Perintah Telegram: /status, /saldo 660, /pause, /resume",
+            f"Perintah Telegram (respon ≤3 dtk): /status, /scan, /saldo 660, /pause, /resume, /help",
         )
     else:
         token = env.get("METAAPI_TOKEN", "")
@@ -429,15 +450,34 @@ def main():
         runner = TermuxMasWaRunner(broker, notifier, symbol, cfg, execute_orders=(mode == "METAAPI_AUTO"))
         notifier.send("Termux Bot Aktif", f"Mode: {mode} | Pair: {symbol} | Risk: {cfg.risk_percent}% | Fibo: {cfg.use_fibo_filter}")
 
-    while True:
-        try:
-            status = runner.run_cycle()
-            print(f"[{time.strftime('%H:%M:%S')}] Cycle #{runner.stats['cycles']}: {status}", flush=True)
-        except Exception as exc:
-            print(f"[ERROR] Cycle gagal: {exc}", flush=True)
-        if args.once:
-            break
-        time.sleep(poll_sec)
+    next_scan_at = 0.0
+    print(f"[INFO] Bot berjalan! Perintah Telegram dicek tiap 3 detik | Scan chart tiap {poll_sec} detik (CTRL+C utk berhenti).", flush=True)
+    try:
+        while True:
+            now_mono = time.monotonic()
+            if now_mono >= next_scan_at:
+                try:
+                    status = runner.run_cycle()
+                    next_scan_at = time.monotonic() + poll_sec
+                    next_clock = time.strftime("%H:%M:%S", time.localtime(time.time() + poll_sec))
+                    print(
+                        f"[{time.strftime('%H:%M:%S')}] Cycle #{runner.stats['cycles']}: {status} "
+                        f"| Scan berikutnya {next_clock} (Telegram realtime aktif)",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    next_scan_at = time.monotonic() + min(poll_sec, 30)
+                    print(f"[ERROR] Cycle gagal: {exc}", flush=True)
+                if args.once:
+                    break
+            else:
+                try:
+                    runner.handle_remote_commands()
+                except Exception:
+                    pass
+            time.sleep(3)
+    except KeyboardInterrupt:
+        print("\n[INFO] Bot dihentikan oleh pengguna (CTRL+C).", flush=True)
 
 
 if __name__ == "__main__":

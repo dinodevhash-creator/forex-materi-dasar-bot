@@ -135,11 +135,22 @@ class TestAndroidTermuxBot(unittest.TestCase):
         self.assertEqual(yf[1].close, 4641.0)
 
         feed = FreeMarketFeedClient(provider="YAHOO", manual_equity=660.0, currency="USC")
-        notifier = FakeCommandNotifier(["/saldo 1200"])
+        notifier = FakeCommandNotifier(["/saldo", "/saldo 1200", "/help"])
         runner = TermuxMasWaRunner(feed, notifier, "XAUUSD", BotConfig(max_lot_hard_cap=0.02), execute_orders=False, signal_label="FREE-SIGNAL")
         runner.handle_remote_commands()
         self.assertEqual(feed.equity, 1200.0)
+        self.assertTrue(any("Info Saldo (/saldo)" in m for m in notifier.sent_history))
         self.assertTrue(any("Saldo Diperbarui (/saldo)" in m for m in notifier.sent_history))
+        self.assertTrue(any("Daftar Perintah Telegram" in m for m in notifier.sent_history))
+
+        # Test /scan instant check against paper broker
+        paper = PaperMetaApiClient(SymbolSpec(), initial_balance=660.0)
+        h1_bars, m15_bars = build_multi_regime_xauusd_scenario()
+        paper.feed_bar(h1_bars[:24], m15_bars[:96])
+        scan_notifier = FakeCommandNotifier(["/scan"])
+        scan_runner = TermuxMasWaRunner(paper, scan_notifier, "XAUUSD", BotConfig(), execute_orders=False)
+        scan_runner.handle_remote_commands()
+        self.assertTrue(any("Hasil Diagnosa (--check)" in m for m in scan_notifier.sent_history))
 
 
 if __name__ == "__main__":
