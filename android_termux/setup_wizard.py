@@ -27,11 +27,12 @@ def format_config_env(values: Dict[str, str]) -> str:
         f"METAAPI_REGION={values.get('METAAPI_REGION', 'new-york')}\n"
         f"SYMBOL={values.get('SYMBOL', 'XAUUSD')}\n"
         f"RISK_PERCENT={values.get('RISK_PERCENT', '1.0')}\n"
+        f"MAX_LOT_HARD_CAP={values.get('MAX_LOT_HARD_CAP', '0.02')}\n"
         f"MIN_SL_POINTS={values.get('MIN_SL_POINTS', '400')}\n"
         f"MIN_RR={values.get('MIN_RR', '1.5')}\n"
         f"ZONE_OPTION={values.get('ZONE_OPTION', '1')}\n"
         f"USE_FIBO_FILTER={values.get('USE_FIBO_FILTER', 'true')}\n"
-        f"MAX_SPREAD_POINTS={values.get('MAX_SPREAD_POINTS', '60')}\n"
+        f"MAX_SPREAD_POINTS={values.get('MAX_SPREAD_POINTS', '80')}\n"
         f"DAILY_MAX_LOSS_PCT={values.get('DAILY_MAX_LOSS_PCT', '3.0')}\n"
         f"DAILY_MAX_SL_COUNT={values.get('DAILY_MAX_SL_COUNT', '3')}\n"
         f"POLL_SECONDS={values.get('POLL_SECONDS', '60')}\n"
@@ -56,7 +57,7 @@ def _ask(prompt: str, default: str = "", secret: bool = False) -> str:
 
 def run_wizard(env_path: pathlib.Path = DEFAULT_ENV_PATH) -> None:
     print("=" * 56)
-    print("  SETUP WIZARD — MASWA MATERI DASAR BOT (ANDROID TERMUX)")
+    print("  SETUP WIZARD — MASWA BOT (JUNO MARKETS CENT / TERMUX)")
     print("=" * 56)
     print("Cukup paste token/ID Anda. Tekan Enter untuk memakai nilai default.\n")
 
@@ -74,8 +75,8 @@ def run_wizard(env_path: pathlib.Path = DEFAULT_ENV_PATH) -> None:
         ok_tg = tg.send("Tes Koneksi Setup Wizard", "Halo! Bot MasWa Materi Dasar di Termux Android berhasil tersambung ke Telegram Anda.")
         print("  -> " + ("[OK] Pesan Telegram terkirim!" if ok_tg else "[WARN] Gagal kirim Telegram — cek Token/Chat ID atau sudah /start bot."))
 
-    # 2. MetaApi (Demo MT5)
-    print("\n--- [2/3] Konfigurasi MetaApi (WAJIB AKUN DEMO MT5 DULU) ---")
+    # 2. MetaApi (Juno Markets Cent / Demo MT5)
+    print("\n--- [2/3] Konfigurasi MetaApi (Juno Markets MT5 Cent) ---")
     vals["METAAPI_TOKEN"] = _ask("MetaApi API Token", existing.get("METAAPI_TOKEN", ""), secret=True)
     vals["METAAPI_ACCOUNT_ID"] = _ask("MetaApi Account ID", existing.get("METAAPI_ACCOUNT_ID", ""))
 
@@ -108,34 +109,36 @@ def run_wizard(env_path: pathlib.Path = DEFAULT_ENV_PATH) -> None:
 
     vals["SYMBOL"] = _ask("Simbol Trading Utama", suggested_sym)
 
-    # 3. Parameter Strategi
-    print("\n--- [3/3] Parameter Strategi (Default Metode Mas Wa) ---")
+    # 3. Parameter Strategi (Preset Aman Juno Markets Cent ~$6.6 = 660 USC)
+    print("\n--- [3/3] Parameter Strategi (Preset Aman Juno Markets Cent) ---")
     vals["RISK_PERCENT"] = _ask("Risk per setup (% Equity, rekomendasi 1.0, maks 5.0)", existing.get("RISK_PERCENT", "1.0"))
-    vals["ZONE_OPTION"] = _ask("Opsi Zona (1=Split 2 Entry Mas Wa, 4=Mid-Zone Single)", existing.get("ZONE_OPTION", "1"))
+    vals["MAX_LOT_HARD_CAP"] = _ask("Plafon Lot Maksimal Pengaman (rekomendasi 0.02 utk modal ~$6.6 Cent)", existing.get("MAX_LOT_HARD_CAP", "0.02"))
+    vals["MAX_SPREAD_POINTS"] = _ask("Maks Spread Juno Cent (points, rekomendasi 80)", existing.get("MAX_SPREAD_POINTS", "80"))
+    vals["ZONE_OPTION"] = _ask("Opsi Zona (1=Split 2 Entry Mas Wa + Auto Fallback 0.01 Mid-Zone, 4=Mid-Zone)", existing.get("ZONE_OPTION", "1"))
     vals["USE_FIBO_FILTER"] = _ask("Aktifkan Filter Fibonacci 0.618-0.786? (true/false)", existing.get("USE_FIBO_FILTER", "true"))
-    vals["RUN_MODE"] = "DRY_RUN"  # Pengaman: selalu mulai dari DRY_RUN
+    vals["RUN_MODE"] = "DRY_RUN"  # Pengaman: selalu mulai dari DRY_RUN dulu!
 
     save_config_env(env_path, vals)
     print(f"\n[OK] Konfigurasi tersimpan ke: {env_path} (Mode aman: DRY_RUN)")
 
     # Final live diagnostic check if MetaApi creds supplied
     if vals["METAAPI_TOKEN"] and vals["METAAPI_ACCOUNT_ID"]:
-        print("\nMenjalankan tes koneksi penuh ke Akun MT5 via MetaApi...")
+        print("\nMenjalankan tes koneksi & verifikasi lot Akun Cent Juno Markets...")
         client = MetaApiClient(vals["METAAPI_TOKEN"], vals["METAAPI_ACCOUNT_ID"], vals["METAAPI_REGION"])
         diag = client.test_connection(vals["SYMBOL"])
         if diag["ok"]:
             print(f"  [OK] Broker/Server : {diag['broker']} / {diag['server']}")
             print(f"  [OK] Balance/Equity: {diag['balance']} / {diag['equity']} {diag['currency']}")
-            print(f"  [OK] {diag['symbol']} Live : Bid={diag['bid']} | Ask={diag['ask']} | Spread={diag['spread_points']} pts")
-            print(f"  [OK] Data Candle   : H1={diag['h1_bars']} bar | M15={diag['m15_bars']} bar")
+            print(f"  [OK] {diag['symbol']} Live : Bid={diag['bid']} | Ask={diag['ask']} | Spread={diag['spread_points']} pts | StopsLvl={diag['stops_level_points']} pts")
+            print(f"  [OK] TickSize/Val  : {diag['tick_size']} / {diag['tick_value']} {diag['currency']} | H1={diag['h1_bars']} M15={diag['m15_bars']}")
         else:
             print(f"  [ERROR] Koneksi MetaApi gagal: {diag['error']}")
             print("  Tips: pastikan status akun di app.metaapi.cloud sudah 'Connected' dan nama SYMBOL persis seperti di MT5.")
 
     print("\n=== LANGKAH SELANJUTNYA DI TERMUX ===")
-    print("  1. Cek diagnosa cepat : python3 android_termux/termux_bot.py --check")
-    print("  2. Jalan DRY_RUN live : python3 android_termux/termux_bot.py --mode DRY_RUN")
-    print("  3. Auto-Trade DEMO    : python3 android_termux/termux_bot.py --mode METAAPI_AUTO")
+    print("  1. Cek diagnosa & simulasi lot : python3 android_termux/termux_bot.py --check")
+    print("  2. Jalan DRY_RUN 1-2 hari      : python3 android_termux/termux_bot.py --mode DRY_RUN")
+    print("  3. Aktifkan Auto-Trade Cent    : python3 android_termux/termux_bot.py --mode METAAPI_AUTO")
 
 
 if __name__ == "__main__":

@@ -95,21 +95,28 @@ class MetaApiClient:
         rows = self._request(f"{self.client_base}/symbols")
         return [str(x) for x in rows] if isinstance(rows, list) else []
 
-    def get_symbol_price(self, symbol: str) -> Tuple[float, float]:
+    def get_symbol_price_raw(self, symbol: str) -> Dict[str, Any]:
         q = urllib.parse.quote(symbol, safe="")
-        data = self._request(f"{self.client_base}/symbols/{q}/current-price")
+        return self._request(f"{self.client_base}/symbols/{q}/current-price")
+
+    def get_symbol_price(self, symbol: str) -> Tuple[float, float]:
+        data = self.get_symbol_price_raw(symbol)
         return float(data["bid"]), float(data["ask"])
 
     def get_symbol_spec(self, symbol: str) -> SymbolSpec:
         q = urllib.parse.quote(symbol, safe="")
         s = self._request(f"{self.client_base}/symbols/{q}/specification")
-        bid, ask = self.get_symbol_price(symbol)
+        p = self.get_symbol_price_raw(symbol)
+        bid, ask = float(p["bid"]), float(p["ask"])
         digits = int(s.get("digits", 2))
         point = 10.0 ** (-digits)
         tick_size = float(s.get("tickSize", point))
         contract = float(s.get("contractSize", 100.0))
-        tick_value = float(s.get("tickValue", contract * tick_size))
+        # Prioritaskan lossTickValue dari /current-price (dihitung MT5 dlm mata uang akun USC/USD!)
+        raw_tv = p.get("lossTickValue") or p.get("profitTickValue") or s.get("tickValue")
+        tick_value = float(raw_tv) if (raw_tv is not None and float(raw_tv) > 0) else (contract * tick_size)
         spread_pts = int(round((ask - bid) / point)) if point > 0 else 24
+        stops_lvl = int(s.get("stopsLevel", 30) or 30)
         return SymbolSpec(
             name=symbol,
             digits=digits,
@@ -120,6 +127,7 @@ class MetaApiClient:
             max_lot=float(s.get("maxVolume", 100.0)),
             lot_step=float(s.get("volumeStep", 0.01)),
             spread_points=max(0, spread_pts),
+            stops_level_points=max(stops_lvl, 30),
         )
 
     def get_candles(self, symbol: str, timeframe: str, limit: int = 120) -> List[Bar]:
@@ -187,6 +195,9 @@ class MetaApiClient:
                 "bid": bid,
                 "ask": ask,
                 "spread_points": spec.spread_points,
+                "tick_size": spec.tick_size,
+                "tick_value": spec.tick_value,
+                "stops_level_points": spec.stops_level_points,
                 "h1_bars": len(h1),
                 "m15_bars": len(m15),
             }

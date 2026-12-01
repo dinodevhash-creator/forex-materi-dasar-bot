@@ -395,6 +395,8 @@ def allocate_position_lots(
 
     raw_lot = risk_money / loss_per_lot
     total_lot = floor_lot_to_step(raw_lot, spec)
+    if cfg.max_lot_hard_cap > 0 and total_lot > cfg.max_lot_hard_cap:
+        total_lot = floor_lot_to_step(cfg.max_lot_hard_cap, spec)
     if total_lot < spec.min_lot:
         return LotAllocation(
             False,
@@ -432,8 +434,8 @@ def compute_zone_order_levels(
     spec: SymbolSpec,
     cfg: BotConfig,
 ) -> Tuple[float, float, float, float, float]:
-    """Compute (entry_near, entry_far, entry_mid, sl_price, tp_price) ensuring SL>=minSL & RR>=minRR."""
-    min_sl_dist = cfg.min_sl_points * spec.point
+    """Compute (entry_near, entry_far, entry_mid, sl_price, tp_price) ensuring SL>=minSL & StopsLevel & RR>=minRR."""
+    min_sl_dist = max(cfg.min_sl_points, spec.stops_level_points + 10) * spec.point
     buf_dist = (cfg.sl_buffer_points + spec.spread_points) * spec.point
     entry_mid = round((zone.low + zone.high) / 2.0, spec.digits)
 

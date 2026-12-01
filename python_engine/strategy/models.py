@@ -56,6 +56,7 @@ class SymbolSpec:
     max_lot: float = 100.0
     lot_step: float = 0.01
     spread_points: int = 24  # Typical XAUUSD spread observed in Video 2 & 3
+    stops_level_points: int = 30  # Juno Markets MT5 Cent Minimum Stop Distance (26+ pts)
 
 
 @dataclass
@@ -135,6 +136,7 @@ class BotConfig:
 
     risk_percent: float = 1.0
     max_risk_hard_cap: float = 5.0
+    max_lot_hard_cap: float = 0.0  # 0 = no extra cap; e.g. 0.02 for ~$6.6 Cent account safety
     min_sl_points: int = 400
     sl_buffer_points: int = 50
     min_rr: float = 1.5

@@ -177,9 +177,10 @@ class TermuxMasWaRunner:
                 continue
 
             entry_near, entry_far, entry_mid, sl, tp = compute_zone_order_levels(z, snr_zones, is_buy, spec, self.cfg)
-            if is_buy and entry_near >= ask:
+            min_gap = (spec.stops_level_points + 10) * spec.point
+            if is_buy and entry_near >= ask - min_gap:
                 continue
-            if (not is_buy) and entry_near <= bid:
+            if (not is_buy) and entry_near <= bid + min_gap:
                 continue
 
             want_split = self.cfg.zone_option == ZoneOption.OPT1_SPLIT_2
@@ -193,6 +194,7 @@ class TermuxMasWaRunner:
             self.used_zones.add(z.tag)
             side = "BUY LIMIT" if is_buy else "SELL LIMIT"
             mode_lbl = "AUTO-EKSEKUSI MT5" if self.execute_orders else "DRY-RUN (SIMULASI)"
+            cur = str(acc.get("currency", "USD"))
 
             if want_split and not alloc.used_single_fallback and alloc.leg2_lot > 0:
                 if self.execute_orders:
@@ -212,7 +214,7 @@ class TermuxMasWaRunner:
                     f"• Leg 1: {entry_near:.2f} ({alloc.leg1_lot:.2f} lot)\n"
                     f"• Leg 2: {entry_far:.2f} ({alloc.leg2_lot:.2f} lot)\n"
                     f"SL Gabungan: {sl:.2f} | TP (RR ≥ 1:{self.cfg.min_rr}): {tp:.2f}\n"
-                    f"Equity: ${equity:.2f} | Est. Risk: ~${alloc.estimated_risk_money:.2f}",
+                    f"Equity: {equity:.2f} {cur} | Est. Risk: ~{alloc.estimated_risk_money:.2f} {cur}",
                 )
                 return f"PLACED_SPLIT2 ({z.tag})"
             else:
@@ -231,7 +233,8 @@ class TermuxMasWaRunner:
                     f"{side} SINGLE [{mode_lbl}]",
                     f"Pair: {self.symbol} | Bias H1: {st.bias.name}\n"
                     f"Zona: {z.tag} | Entry: {px:.2f} ({alloc.leg1_lot:.2f} lot)\n"
-                    f"SL: {sl:.2f} | TP: {tp:.2f} ({alloc.message})",
+                    f"SL: {sl:.2f} | TP: {tp:.2f} ({alloc.message})\n"
+                    f"Equity: {equity:.2f} {cur} | Est. Risk: ~{alloc.estimated_risk_money:.2f} {cur}",
                 )
                 return f"PLACED_SINGLE ({z.tag})"
 
@@ -269,7 +272,7 @@ def run_replay_trial(cfg: BotConfig, notifier: AndroidTelegramNotifier) -> Dict[
 
 
 def run_connection_check(broker: Any, notifier: AndroidTelegramNotifier, symbol: str, cfg: BotConfig) -> Dict[str, Any]:
-    """Run live connection + 1-cycle strategy diagnostic without placing any orders."""
+    """Run live connection + 1-cycle strategy diagnostic + Cent lot verification without placing orders."""
     diag = broker.test_connection(symbol) if hasattr(broker, "test_connection") else {"ok": True}
     if not diag.get("ok", True):
         return diag
@@ -283,14 +286,25 @@ def run_connection_check(broker: Any, notifier: AndroidTelegramNotifier, symbol:
     bid, ask = broker.get_symbol_price(symbol)
     spec = broker.get_symbol_spec(symbol)
 
+    equity = float(acc.get("equity", acc.get("balance", 0.0)))
+    cur = str(acc.get("currency", "USD"))
+    sim_sl_price = cfg.min_sl_points * spec.point
+    sim_alloc = allocate_position_lots(equity, sim_sl_price, spec, cfg, cfg.zone_option == ZoneOption.OPT1_SPLIT_2)
+
     summary = {
         "ok": True,
         "symbol": symbol,
+        "currency": cur,
         "balance": acc.get("balance"),
-        "equity": acc.get("equity"),
+        "equity": equity,
         "bid": bid,
         "ask": ask,
         "spread_points": spec.spread_points,
+        "stops_level_points": spec.stops_level_points,
+        "tick_value": spec.tick_value,
+        "sim_lot": sim_alloc.total_lot,
+        "sim_risk_money": round(sim_alloc.estimated_risk_money, 2),
+        "sim_mode": sim_alloc.message,
         "bias": st.bias.name,
         "bias_reason": st.reason,
         "snr_count": len(snr),
@@ -298,10 +312,10 @@ def run_connection_check(broker: Any, notifier: AndroidTelegramNotifier, symbol:
     }
     notifier.send(
         "Hasil Diagnosa (--check)",
-        f"Pair: {symbol} | Bid: {bid} | Ask: {ask} | Spread: {spec.spread_points} pts\n"
-        f"Balance: {acc.get('balance')} | Equity: {acc.get('equity')}\n"
-        f"Bias H1: {st.bias.name} ({st.reason})\n"
-        f"SNR H1: {len(snr)} zona | SND Fresh M15: {len(snd)} zona",
+        f"Pair: {symbol} | Bid: {bid} | Ask: {ask} | Spread: {spec.spread_points} pts | StopsLvl: {spec.stops_level_points} pts\n"
+        f"Balance: {acc.get('balance')} {cur} | Equity: {equity} {cur} | TickVal: {spec.tick_value}\n"
+        f"Simulasi Lot SL {cfg.min_sl_points}pts: {sim_alloc.total_lot:.2f} lot ({sim_alloc.message}) | Est. Rugi SL: {sim_alloc.estimated_risk_money:.2f} {cur}\n"
+        f"Bias H1: {st.bias.name} ({st.reason}) | SNR: {len(snr)} | SND Fresh: {len(snd)}",
     )
     return summary
 
@@ -319,11 +333,12 @@ def main():
 
     cfg = BotConfig(
         risk_percent=float(env.get("RISK_PERCENT", "1.0")),
+        max_lot_hard_cap=float(env.get("MAX_LOT_HARD_CAP", "0.02")),
         min_sl_points=int(env.get("MIN_SL_POINTS", "400")),
         min_rr=float(env.get("MIN_RR", "1.5")),
         zone_option=ZoneOption(int(env.get("ZONE_OPTION", "1"))),
         use_fibo_filter=env.get("USE_FIBO_FILTER", "true").lower() == "true",
-        max_spread_points=int(env.get("MAX_SPREAD_POINTS", "60")),
+        max_spread_points=int(env.get("MAX_SPREAD_POINTS", "80")),
         daily_max_loss_pct=float(env.get("DAILY_MAX_LOSS_PCT", "3.0")),
         daily_max_sl_count=int(env.get("DAILY_MAX_SL_COUNT", "3")),
     )

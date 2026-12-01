@@ -234,6 +234,19 @@ class TestMasWaMateriDasarStrategy(unittest.TestCase):
         rep = bt.run(bars_h1, bars_m15)
         self.assertEqual(rep.total_trades, 0)
 
+    def test_juno_cent_6_6_usd_safety(self):
+        cent_spec = SymbolSpec(name="XAUUSDc", digits=2, point=0.01, tick_size=0.01, tick_value=1.0, spread_points=40, stops_level_points=30)
+        cfg = BotConfig(risk_percent=1.0, max_lot_hard_cap=0.02, fallback_single_lot=True)
+        # $6.6 = 660 USC, Risk 1% = 6.6 USC, SL 400 pts -> 0.0165 -> 0.01 lot -> auto fallback single Mid-Zone
+        alloc = allocate_position_lots(660.0, 4.00, cent_spec, cfg, want_split_two=True)
+        self.assertTrue(alloc.valid)
+        self.assertTrue(alloc.used_single_fallback)
+        self.assertEqual(alloc.total_lot, 0.01)
+        self.assertAlmostEqual(alloc.estimated_risk_money, 4.0, places=2)
+        # Hard cap prevents > 0.02 lot even on larger equity
+        alloc_cap = allocate_position_lots(50000.0, 4.00, cent_spec, cfg, want_split_two=False)
+        self.assertEqual(alloc_cap.total_lot, 0.02)
+
 
 if __name__ == "__main__":
     unittest.main()
